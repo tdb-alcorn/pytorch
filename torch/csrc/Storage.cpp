@@ -365,6 +365,42 @@ static PyMappingMethods THPStorage_mappingmethods = {
     reinterpret_cast<binaryfunc>(THPStorage_get),
     reinterpret_cast<objobjargproc>(THPStorage_set)};
 
+// Implements the buffer protocol (PEP 3118) for CPU storages, exposing the
+// storage as a writable 1-D byte buffer. This gives memoryview(storage),
+// bytes(storage), torch.frombuffer(storage), etc. a bulk zero-copy path
+// instead of the per-byte sequence fallback.
+static int THPStorage_getbuffer(PyObject* self, Py_buffer* view, int flags) {
+  HANDLE_TH_ERRORS
+  THPStorage_assertNotNull(self);
+  const auto& storage = THPStorage_Unpack(self);
+  if (storage.device_type() != at::kCPU) {
+    PyErr_SetString(
+        PyExc_BufferError,
+        fmt::format(
+            "cannot expose a buffer for a storage on device '{}'; only CPU "
+            "storages support the buffer protocol. Copy the storage to the "
+            "CPU first, e.g. with storage.cpu()",
+            storage.device().str())
+            .c_str());
+    return -1;
+  }
+  const auto nbytes = static_cast<Py_ssize_t>(storage.nbytes());
+  if (storage.data() == nullptr && nbytes > 0) {
+    PyErr_SetString(
+        PyExc_BufferError,
+        "cannot expose a buffer for a storage that has no data pointer");
+    return -1;
+  }
+  return PyBuffer_FillInfo(
+      view, self, storage.mutable_data(), nbytes, /*readonly=*/0, flags);
+  END_HANDLE_TH_ERRORS_RET(-1)
+}
+
+static PyBufferProcs THPStorage_bufferprocs = {
+    THPStorage_getbuffer, /* bf_getbuffer */
+    nullptr, /* bf_releasebuffer */
+};
+
 // TODO: implement equality
 PyTypeObject THPStorageType = {
     PyVarObject_HEAD_INIT(DEFERRED_ADDRESS(&PyType_Type), 0)
@@ -385,7 +421,7 @@ PyTypeObject THPStorageType = {
     nullptr, /* tp_str */
     nullptr, /* tp_getattro */
     nullptr, /* tp_setattro */
-    nullptr, /* tp_as_buffer */
+    &THPStorage_bufferprocs, /* tp_as_buffer */
     // NOLINTNEXTLINE(misc-redundant-expression)
     Py_TPFLAGS_DEFAULT | Py_TPFLAGS_BASETYPE, /* tp_flags */
     nullptr, /* tp_doc */

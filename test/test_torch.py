@@ -356,6 +356,55 @@ class TestTorchDeviceType(TestCase):
             self._check_storage_meta(s, s_check)
 
     @onlyNativeDeviceTypes
+    @dtypes(torch.uint8, torch.int64, torch.float32, torch.bfloat16, torch.complex64)
+    def test_untyped_storage_bytes(self, device, dtype):
+        for shape in [(0,), (3, 5)]:
+            t = make_tensor(shape, dtype=dtype, device=device, low=-9, high=9)
+            s = t.untyped_storage()
+            expected = bytes(s[i] for i in range(s.nbytes()))
+            self.assertEqual(bytes(s), expected)
+
+    @onlyNativeDeviceTypes
+    def test_untyped_storage_buffer_protocol(self, device):
+        s = torch.arange(10, dtype=torch.uint8, device=device).untyped_storage()
+        if torch.device(device).type != "cpu":
+            with self.assertRaisesRegex(BufferError, "only CPU storages"):
+                memoryview(s)
+            return
+        m = memoryview(s)
+        self.assertEqual(m.nbytes, 10)
+        self.assertFalse(m.readonly)
+        self.assertEqual(bytes(m), bytes(range(10)))
+
+        # The view aliases the storage: writes are visible both ways
+        s[0] = 42
+        self.assertEqual(m[0], 42)
+        m[1] = 43
+        self.assertEqual(s[1], 43)
+
+        # Storage slices view the same memory at an offset
+        self.assertEqual(bytes(memoryview(s[2:5])), bytes(m[2:5]))
+
+        # The view is zero-copy and keeps the storage alive
+        t = torch.frombuffer(m, dtype=torch.uint8)
+        self.assertEqual(t.data_ptr(), s.data_ptr())
+        del s, t
+        self.assertEqual(m[1], 43)
+
+        self.assertEqual(bytes(memoryview(torch.UntypedStorage(0))), b"")
+
+        with self.assertRaises(BufferError):
+            memoryview(torch.UntypedStorage(4, device="meta"))
+        with self.assertRaises(NotImplementedError):
+            bytes(torch.UntypedStorage(4, device="meta"))
+
+        from torch._subclasses.fake_tensor import FakeTensorMode
+        with FakeTensorMode():
+            fs = torch.randn(4, device=device).untyped_storage()
+        with self.assertRaises((BufferError, RuntimeError)):
+            memoryview(fs)
+
+    @onlyNativeDeviceTypes
     @dtypes(*all_types_and_complex_and(torch.half, torch.bool, torch.bfloat16))
     @slowTestIf(IS_WINDOWS)
     def test_storage_meta_from_tensor(self, device, dtype):

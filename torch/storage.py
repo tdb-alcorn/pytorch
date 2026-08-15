@@ -240,6 +240,11 @@ class _StorageBase:
     def __iter__(self):
         return iter(self[i] for i in range(self.size()))
 
+    def __bytes__(self):
+        # memoryview uses the buffer protocol on the C base class, which only
+        # CPU storages support; other devices bounce through a CPU copy.
+        return bytes(memoryview(self.cpu()))
+
     def __copy__(self):
         return self.clone()
 
